@@ -53,6 +53,13 @@ nav button[aria-pressed="true"]{background:#14532d;border-color:#14532d;color:#f
 <label>Ville<input name="ville" required maxlength="40"></label>
 <button>Publier</button>
 </form>
+<details class="carte"><summary>Informations : abonnement et données</summary>
+<p>La première semaine est gratuite. Ensuite, l'accès coûte 1 000 FCFA par mois. Pour le moment, le paiement n'est pas prélevé par l'application : les propriétaires l'enregistrent après l'avoir reçu.</p>
+<p>L'application enregistre votre prénom, votre rôle, votre adresse e-mail, vos offres, vos commandes et les signalements. Elle utilise le service Supabase pour les conserver.</p>
+<p>Le téléphone saisi lors d'une commande est visible par le vendeur concerné et par les propriétaires. Les offres sont visibles par les membres actifs.</p>
+<p>Pour faire corriger ou supprimer vos données, contactez les propriétaires de ROOTS Market.</p>
+<p class="petit">Application en phase de test.</p>
+</details>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/dist/umd/supabase.js"></script>
 <script>
@@ -102,9 +109,17 @@ async function vueOffres(){
 async function vueCommandes(){
  const [cmd,off]=await Promise.all([lire(toutes("commandes")),lire(toutes("offres"))]);
  if(!cmd.length)return [carte(el("div","Aucune commande pour le moment."))];
+ const noms={nouvelle:"Nouvelle",confirmee:"Confirmée par le vendeur",livree:"Livrée",annulee:"Annulée"};
  return cmd.map(k=>{const o=off.find(x=>x.id===k.offre);
-  const qui=k.acheteur===moi.id?"Votre achat":o&&o.vendeur===moi.id?"Commande reçue":"Commande d'un membre";
-  return carte(el("strong",qui+" : "+k.quantite+" × "+(o?o.produit:"offre retirée")),el("div",fcfa(k.total)),el("div","Téléphone de l'acheteur : "+k.telephone),el("div",new Date(k.cree_le).toLocaleString("fr-FR"),"petit"))});
+  const achat=k.acheteur===moi.id,vente=!!o&&o.vendeur===moi.id;
+  const c=carte(el("strong",(achat?"Votre achat":vente?"Commande reçue":"Commande d'un membre")+" : "+k.quantite+" × "+(o?o.produit:"offre retirée")),el("div",fcfa(k.total)),el("div","État : "+noms[k.statut]),el("div","Téléphone de l'acheteur : "+k.telephone),el("div",new Date(k.cree_le).toLocaleString("fr-FR"),"petit"));
+  const gere=estAdmin||(vente&&actif(moi)),ouverte=k.statut==="nouvelle"||k.statut==="confirmee";
+  const action=(texte,nouveau,cls)=>bouton(texte,async()=>{if(confirm(texte+" ?")&&await agir(db.rpc("changer_statut",{commande:k.id,nouveau}),"Commande mise à jour."))await montrer()},cls);
+  if(!achat&&ouverte){const l=el("a","Appeler l'acheteur");l.href="tel:"+k.telephone.replace(/ /g,"");c.append(l)}
+  if(gere&&k.statut==="nouvelle")c.append(action("Confirmer la commande","confirmee"));
+  if(gere&&k.statut==="confirmee")c.append(action("Marquer comme livrée","livree"));
+  if((gere&&ouverte)||(achat&&k.statut==="nouvelle"))c.append(action("Annuler la commande","annulee","alt"));
+  return c});
 }
 async function vueAdmin(){
  const [membres,off,cmd]=await Promise.all([lire(db.from("profils").select("*").order("prenom")),lire(toutes("offres")),lire(toutes("commandes"))]);
