@@ -17,7 +17,11 @@ input,select,button{font:inherit;padding:12px;border-radius:8px;border:1px solid
 button{background:#e0a91b;border-color:#e0a91b;font-weight:700}
 button.alt{background:#fff;border-color:#14532d}
 button:disabled{opacity:.6}
-#msg{font-weight:700}
+#msg{font-weight:700;position:sticky;top:0;background:#f3f6f1;margin:8px 0;min-height:1.5em}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}nav button{width:auto;flex:1}
+nav button[aria-pressed="true"]{background:#14532d;border-color:#14532d;color:#fff}
+.carte{background:#fff;border:1px solid #d5dfd3;border-radius:12px;padding:14px;margin-top:10px;display:grid;gap:8px;overflow-wrap:anywhere}
+.petit{font-size:14px;color:#566a5c}
 </style>
 </head>
 <body>
@@ -38,6 +42,17 @@ button:disabled{opacity:.6}
 <div id="etat"></div>
 <button type="button" class="alt" id="sortir">Se déconnecter</button>
 </section>
+<nav id="onglets" hidden></nav>
+<div id="vue"></div>
+<form id="offre" hidden>
+<h2>Publier une offre</h2>
+<label>Produit<input name="produit" required maxlength="60"></label>
+<label>Catégorie<select name="categorie"><option>Vivriers</option><option>Fruits</option><option>Légumes</option><option>Élevage et pêche</option></select></label>
+<label>Prix en FCFA<input name="prix" type="number" min="100" max="10000000" step="1" required></label>
+<label>Unité (kg, régime, panier)<input name="unite" required maxlength="20"></label>
+<label>Ville<input name="ville" required maxlength="40"></label>
+<button>Publier</button>
+</form>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/dist/umd/supabase.js"></script>
 <script>
@@ -57,9 +72,70 @@ function expliquer(e){
  const m={user_already_exists:"Un compte existe déjà avec cette adresse.",invalid_credentials:"Adresse ou mot de passe incorrect.",email_not_confirmed:"Confirmez d'abord votre adresse avec l'e-mail reçu.",over_email_send_rate_limit:"Trop d'e-mails envoyés. Réessayez plus tard.",weak_password:"Choisissez un mot de passe plus difficile à deviner."};
  return m[e.code]||"Une erreur est survenue : "+e.message;
 }
+let moi=null,estAdmin=false,onglet="offres",tour=0;
+const fcfa=x=>Number(x).toLocaleString("fr-FR")+" FCFA";
+const actif=p=>!p.suspendu&&Math.max(new Date(p.fin_essai),new Date(p.paye_jusqu_au||0))>Date.now();
+const payant=p=>!p.suspendu&&new Date(p.paye_jusqu_au||0)>Date.now();
+function el(tag,texte,cls){const e=document.createElement(tag);if(texte!=null)e.textContent=texte;if(cls)e.className=cls;return e}
+function carte(...c){const d=el("div",null,"carte");d.append(...c);return d}
+function bouton(texte,fn,cls){const b=el("button",texte,cls);b.type="button";b.onclick=async()=>{b.disabled=true;try{await fn()}catch(x){dire("Action impossible. Vérifiez votre connexion.")}b.disabled=false};return b}
+async function lire(requete){const {data,error}=await requete;if(error)throw error;return data}
+async function agir(requete,ok){const {error}=await requete;if(error){dire(error.code==="23505"?"C'est déjà enregistré.":"Action refusée : "+error.message);return false}dire(ok);return true}
+const toutes=t=>db.from(t).select("*").order("id",{ascending:false});
+async function vueOffres(){
+ const liste=(await lire(toutes("offres"))).filter(o=>o.active);
+ if(!liste.length)return [carte(el("div","Aucune offre pour le moment."))];
+ return liste.map(o=>{
+  const c=carte(el("h2",o.produit),el("div",o.ville+" · "+o.categorie,"petit"),el("strong",fcfa(o.prix)+" / "+o.unite));
+  if(o.vendeur===moi.id){c.append(el("div","Votre offre","petit"),bouton("Retirer mon offre",async()=>{if(confirm("Retirer cette offre ?")&&await agir(db.from("offres").update({active:false}).eq("id",o.id),"Offre retirée."))await montrer()},"alt"));return c}
+  const q=el("input");q.type="number";q.min=1;q.max=1000;q.value=1;
+  const tel=el("input");tel.type="tel";tel.maxLength=20;tel.placeholder="Ex. 077 00 00 00";
+  const l1=el("label","Quantité");l1.append(q);const l2=el("label","Votre téléphone (visible par le vendeur et les propriétaires)");l2.append(tel);
+  c.append(l1,l2,bouton("Commander",async()=>{
+   const quantite=Number(q.value),telephone=tel.value.trim();
+   if(!Number.isInteger(quantite)||quantite<1||quantite>1000)return dire("Quantité entre 1 et 1000.");
+   if(!/^[0-9+ ]{8,20}$/.test(telephone))return dire("Entrez un numéro de téléphone valide (chiffres et espaces).");
+   if(confirm("Commander "+quantite+" × "+o.produit+" pour "+fcfa(o.prix*quantite)+" ?")&&await agir(db.from("commandes").insert({offre:o.id,quantite,telephone}),"Commande envoyée au vendeur. Aucun paiement n'a été prélevé."))q.value=1;
+  }),bouton("Signaler ce vendeur",async()=>{if(confirm("Signaler ce vendeur pour un problème sérieux ?"))await agir(db.from("signalements").insert({vise:o.vendeur}),"Signalement enregistré.")},"alt"));
+  return c});
+}
+async function vueCommandes(){
+ const [cmd,off]=await Promise.all([lire(toutes("commandes")),lire(toutes("offres"))]);
+ if(!cmd.length)return [carte(el("div","Aucune commande pour le moment."))];
+ return cmd.map(k=>{const o=off.find(x=>x.id===k.offre);
+  const qui=k.acheteur===moi.id?"Votre achat":o&&o.vendeur===moi.id?"Commande reçue":"Commande d'un membre";
+  return carte(el("strong",qui+" : "+k.quantite+" × "+(o?o.produit:"offre retirée")),el("div",fcfa(k.total)),el("div","Téléphone de l'acheteur : "+k.telephone),el("div",new Date(k.cree_le).toLocaleString("fr-FR"),"petit"))});
+}
+async function vueAdmin(){
+ const [membres,off,cmd]=await Promise.all([lire(db.from("profils").select("*").order("prenom")),lire(toutes("offres")),lire(toutes("commandes"))]);
+ const n=membres.filter(payant).length;
+ const out=[carte(el("h2","Back-office"),el("div","Membres : "+membres.length),el("div","Abonnés payants actifs : "+n+" ("+fcfa(n*1000)+" par mois)"),el("div","Offres en ligne : "+off.filter(o=>o.active).length),el("div","Commandes : "+cmd.length)),el("h2","Membres")];
+ const changer=async(m,suspendre,paye,ok)=>{if(await agir(db.rpc("admin_modifier",{membre:m.id,suspendre,paye}),ok))await montrer()};
+ for(const m of membres)out.push(carte(el("strong",m.prenom+" · "+m.role),el("div",m.suspendu?"Suspendu":payant(m)?"Payé jusqu'au "+new Date(m.paye_jusqu_au).toLocaleDateString("fr-FR"):actif(m)?"En essai jusqu'au "+new Date(m.fin_essai).toLocaleDateString("fr-FR"):"Accès terminé","petit"),
+  bouton("Paiement reçu : +30 jours",async()=>{if(confirm("Avez-vous bien reçu 1 000 FCFA de "+m.prenom+" ?"))await changer(m,m.suspendu,new Date(Math.max(Date.now(),new Date(m.paye_jusqu_au||0),new Date(m.fin_essai))+30*864e5).toISOString(),"Paiement enregistré.")}),
+  bouton(m.suspendu?"Réactiver":"Suspendre",async()=>{if(confirm((m.suspendu?"Réactiver ":"Suspendre ")+m.prenom+" ?"))await changer(m,!m.suspendu,m.paye_jusqu_au,"Compte mis à jour.")},"alt")));
+ out.push(el("h2","Offres"));
+ for(const o of off)out.push(carte(el("strong",o.produit+" · "+fcfa(o.prix)),el("div",o.ville+(o.active?" · en ligne":" · retirée"),"petit"),bouton(o.active?"Retirer":"Remettre en ligne",async()=>{if(await agir(db.from("offres").update({active:!o.active}).eq("id",o.id),"Offre mise à jour."))await montrer()},"alt")));
+ return out;
+}
+async function montrer(){
+ const t=++tour,ok=actif(moi);
+ const choix=[];
+ if(ok)choix.push(["offres","Offres"],...(moi.role==="vendeur"?[["vendre","Vendre"]]:[]),["commandes","Commandes"]);
+ if(estAdmin)choix.push(["admin","Back-office"]);
+ if(!choix.some(c=>c[0]===onglet))onglet=choix.length?choix[0][0]:"";
+ $("onglets").hidden=!choix.length;
+ $("onglets").replaceChildren(...choix.map(([k,n])=>{const b=bouton(n,async()=>{onglet=k;dire("");await montrer()},"alt");b.setAttribute("aria-pressed",k===onglet);return b}));
+ $("offre").hidden=onglet!=="vendre";$("vue").replaceChildren();
+ const vue={offres:vueOffres,commandes:vueCommandes,admin:vueAdmin}[onglet];
+ if(!vue)return;
+ try{const c=await vue();if(t===tour&&moi)$("vue").replaceChildren(...c)}
+ catch(x){if(t===tour)dire("Chargement impossible : "+x.message)}
+}
 async function afficher(session){
  $("auth").hidden=!!session;$("compte").hidden=!session;
- if(!session)return;
+ if(!session){moi=null;estAdmin=false;onglet="offres";tour++;$("onglets").hidden=true;$("offre").hidden=true;$("offre").reset();$("vue").replaceChildren();return}
+ if(moi&&moi.id===session.user.id)return;
  $("bonjour").textContent="Bienvenue";$("etat").textContent="Chargement de votre compte…";
  const {data:p,error}=await db.from("profils").select("*").eq("id",session.user.id).single();
  if(error){$("etat").textContent="Impossible de lire votre profil : "+error.message;return}
@@ -71,7 +147,14 @@ async function afficher(session){
  else if(new Date(p.fin_essai)>new Date())t="Semaine gratuite jusqu'au "+date(p.fin_essai)+".";
  else t="Votre accès est terminé. L'abonnement coûte 1 000 FCFA par mois.";
  $("etat").textContent="Compte "+p.role+". "+t;
+ const a=await db.rpc("est_admin");estAdmin=a.data===true;moi=p;
+ await montrer();
 }
+$("offre").onsubmit=async e=>{
+ e.preventDefault();const f=e.target,b=f.querySelector("button"),v=Object.fromEntries(new FormData(f));v.prix=Number(v.prix);b.disabled=true;
+ if(await agir(db.from("offres").insert(v),"Offre publiée.")){f.reset();onglet="offres";await montrer()}
+ b.disabled=false;
+};
 $("bascule").onclick=()=>{inscription=!inscription;dire("");mode()};
 $("auth").onsubmit=async e=>{
  e.preventDefault();if(!db)return;
