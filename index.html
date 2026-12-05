@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>ROOTS Market</title>
+<style>
+body{margin:0;background:#f3f6f1;color:#14261b;font:16px/1.5 system-ui,sans-serif}
+main{max-width:460px;margin:auto;padding:16px}
+header{background:#14532d;color:#fff;border-bottom:6px solid #e0a91b;border-radius:14px;padding:20px}
+h1,h2{font-family:Georgia,serif;margin:0}
+form,section{display:grid;gap:12px;background:#fff;border:1px solid #d5dfd3;border-radius:12px;padding:16px;margin-top:14px}
+[hidden]{display:none!important}
+label{display:grid;gap:4px}
+input,select,button{font:inherit;padding:12px;border-radius:8px;border:1px solid #b9c8b9;width:100%;box-sizing:border-box;background:#fff;color:#14261b}
+button{background:#e0a91b;border-color:#e0a91b;font-weight:700}
+button.alt{background:#fff;border-color:#14532d}
+button:disabled{opacity:.6}
+#msg{font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<header><h1>ROOTS Market</h1><div>Bientôt, du producteur gabonais à votre table.</div></header>
+<p id="msg" role="status"></p>
+<form id="auth">
+<h2 id="titre">Créer un compte</h2>
+<label class="new">Prénom<input id="prenom" maxlength="30" autocomplete="given-name" required></label>
+<label class="new">Vous êtes<select id="role"><option value="acheteur">Acheteur</option><option value="vendeur">Vendeur</option></select></label>
+<label>Adresse e-mail<input id="email" type="email" autocomplete="email" required></label>
+<label>Mot de passe (8 caractères minimum)<input id="mdp" type="password" minlength="8" required></label>
+<button id="ok">Commencer ma semaine gratuite</button>
+<button type="button" class="alt" id="bascule">J'ai déjà un compte</button>
+</form>
+<section id="compte" hidden>
+<h2 id="bonjour"></h2>
+<div id="etat"></div>
+<button type="button" class="alt" id="sortir">Se déconnecter</button>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/dist/umd/supabase.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const dire=t=>$("msg").textContent=t;
+let inscription=true,db;
+try{db=supabase.createClient("https://yoevbbsueyedzibmjrym.supabase.co","sb_publishable_IzMGJNieoc4wv-Xfn3agtA_PPA3_FBG")}
+catch(e){dire("Chargement impossible. Vérifiez votre connexion puis actualisez la page.")}
+function mode(){
+ $("titre").textContent=inscription?"Créer un compte":"Se connecter";
+ $("ok").textContent=inscription?"Commencer ma semaine gratuite":"Me connecter";
+ $("bascule").textContent=inscription?"J'ai déjà un compte":"Créer un compte";
+ document.querySelectorAll(".new").forEach(e=>e.hidden=!inscription);
+ $("prenom").required=inscription;
+}
+function expliquer(e){
+ const m={user_already_exists:"Un compte existe déjà avec cette adresse.",invalid_credentials:"Adresse ou mot de passe incorrect.",email_not_confirmed:"Confirmez d'abord votre adresse avec l'e-mail reçu.",over_email_send_rate_limit:"Trop d'e-mails envoyés. Réessayez plus tard.",weak_password:"Choisissez un mot de passe plus difficile à deviner."};
+ return m[e.code]||"Une erreur est survenue : "+e.message;
+}
+async function afficher(session){
+ $("auth").hidden=!!session;$("compte").hidden=!session;
+ if(!session)return;
+ $("bonjour").textContent="Bienvenue";$("etat").textContent="Chargement de votre compte…";
+ const {data:p,error}=await db.from("profils").select("*").eq("id",session.user.id).single();
+ if(error){$("etat").textContent="Impossible de lire votre profil : "+error.message;return}
+ $("bonjour").textContent="Bienvenue, "+p.prenom;
+ const date=d=>new Date(d).toLocaleDateString("fr-FR",{day:"numeric",month:"long",year:"numeric"});
+ let t;
+ if(p.suspendu)t="Votre compte est suspendu.";
+ else if(p.paye_jusqu_au&&new Date(p.paye_jusqu_au)>new Date())t="Abonnement actif jusqu'au "+date(p.paye_jusqu_au)+".";
+ else if(new Date(p.fin_essai)>new Date())t="Semaine gratuite jusqu'au "+date(p.fin_essai)+".";
+ else t="Votre accès est terminé. L'abonnement coûte 1 000 FCFA par mois.";
+ $("etat").textContent="Compte "+p.role+". "+t;
+}
+$("bascule").onclick=()=>{inscription=!inscription;dire("");mode()};
+$("auth").onsubmit=async e=>{
+ e.preventDefault();if(!db)return;
+ $("ok").disabled=true;dire("Patientez…");
+ const email=$("email").value.trim(),password=$("mdp").value;
+ try{
+  const {data,error}=inscription
+   ?await db.auth.signUp({email,password,options:{data:{prenom:$("prenom").value.trim(),role:$("role").value},emailRedirectTo:location.href.split("#")[0]}})
+   :await db.auth.signInWithPassword({email,password});
+  if(error)dire(expliquer(error));
+  else{$("mdp").value="";dire(data.session?"":"Consultez votre e-mail pour confirmer votre adresse.")}
+ }catch(x){dire("Connexion impossible. Réessayez.")}
+ $("ok").disabled=false;
+};
+$("sortir").onclick=async()=>{await db.auth.signOut({scope:"local"});dire("Vous êtes déconnecté.")};
+if(db)db.auth.onAuthStateChange((_,s)=>setTimeout(()=>afficher(s),0));
+</script>
+</body>
+</html>
